@@ -27,6 +27,7 @@ export type Transform = (
 // before the purge is neither persisted nor cached.
 interface JobState {
   purged: boolean;
+  write?: Promise<unknown>;
 }
 
 interface ResizedImage {
@@ -119,16 +120,20 @@ export class TransformCoordinator {
 
   // Deletes these derivatives. A job already running for one of them may have
   // read its source before the purge: it still answers its waiting callers,
-  // with no-store, but never writes R2 afterwards. Missing keys are success.
+  // with no-store, but never writes R2 afterwards. A write already under way
+  // settles before the deletion, so the purge cannot return before it lands.
+  // Missing keys are success.
   async purge(keys: readonly string[]): Promise<void> {
     let interrupted = 0;
+    const writes: Promise<unknown>[] = [];
     for (const key of keys) {
       const state = this.#jobs.get(key);
-      if (state && !state.purged) {
-        state.purged = true;
-        interrupted++;
-      }
+      if (!state) continue;
+      if (!state.purged) interrupted++;
+      state.purged = true;
+      if (state.write) writes.push(state.write);
     }
+    await Promise.allSettled(writes);
     await this.deps.store.deleteMany(keys);
     console.log(
       JSON.stringify({
@@ -295,17 +300,15 @@ export class TransformCoordinator {
       const etag =
         source.body === null ? stored!.etag : await contentEtag(body);
       const persistenceStarted = performance.now();
-      // A purge that arrives while the write is in flight deletes the key
-      // itself; deleting again after the write keeps the purge final.
       const persistence = (
         remainingSeconds(freshUntil) > 0 && !state.purged
-          ? this.deps.store
-              .put(job.outputKey, body, etag, freshUntil, source.validator)
-              .then(() =>
-                state.purged
-                  ? this.deps.store.delete(job.outputKey)
-                  : undefined,
-              )
+          ? (state.write = this.deps.store.put(
+              job.outputKey,
+              body,
+              etag,
+              freshUntil,
+              source.validator,
+            ))
           : (invalidation ?? this.deps.store.delete(job.outputKey))
       )
         .then(() => {

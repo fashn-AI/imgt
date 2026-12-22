@@ -399,22 +399,36 @@ test("a transform running during a purge answers with no-store and never persist
   assert.equal(h.edge.entries.size, 0);
 });
 
-test("a purge during an in-flight R2 write deletes the written image afterwards", async () => {
-  const h = createHarness({ purgeToken: TOKEN });
+test("a purge waits for an in-flight R2 write, deletes it, then purges the edge", async () => {
+  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
   const writing = deferred();
   h.bucket.putGate = writing.promise;
-  assert.equal((await h.gateway(imageRequest())).status, 200);
+  const first = await h.gateway(imageRequest());
+  assert.equal(first.headers.get("x-imgt-cache"), "MISS");
   assert.equal(h.bucket.puts, 1);
-  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 200);
+  assert.equal(h.edge.entries.size, 1);
+
+  let finished = false;
+  const purging = h
+    .gateway(purgeRequest({ urls: [SOURCE] }))
+    .then((response) => {
+      finished = true;
+      return response;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // Neither R2 deletion nor the edge purge may finish before the write lands.
+  assert.equal(finished, false);
+  assert.deepEqual(h.edge.purges, []);
   writing.resolve();
-  await h.drain();
+  assert.equal((await purging).status, 200);
   assert.equal(h.bucket.objects.size, 0);
+  assert.equal(h.edge.entries.size, 0);
+
   // The next request starts a new job and persists normally.
   h.bucket.putGate = undefined;
-  assert.equal(
-    (await h.gateway(imageRequest())).headers.get("x-imgt-cache"),
-    "MISS",
-  );
+  const next = await h.gateway(imageRequest());
+  assert.equal(next.headers.get("x-imgt-cache"), "MISS");
+  assert.equal(h.downloads, 2);
   await h.drain();
   assert.equal(h.bucket.objects.size, 1);
 });

@@ -153,8 +153,7 @@ not, the response is `400` with an `invalid` list and nothing is purged.
 Purging is idempotent, so retry the whole request on any `5xx`. Purge requests
 skip the public image rate limiter, but Cloudflare limits Workers Cache purges
 to five calls per minute with bursts of 25, whatever the plan. Batch URLs into
-one request rather than sending one request per image. Images cached at the edge
-before this feature was deployed carry no tag and expire on their own schedule.
+one request rather than sending one request per image.
 
 A transform that was already running when the purge arrived still answers its
 waiting requests, with `Cache-Control: no-store`, and does not write R2. If your

@@ -85,11 +85,14 @@ reach the entrypoint that calls them, and zone purges do not reach Workers Cache
 at all, so the gateway calls the image entrypoint's `purgeTags` RPC method,
 which bypasses the cache. The gateway strips the tag from client responses.
 R2 goes first: purging the edge first would let a request refill it from R2.
+Workers Cache keys also carry `EDGE_CACHE_VERSION`, bumped with this feature so
+untagged entries from earlier versions are never served again.
 
 A job that was already running may have read its source before it was deleted.
 The purge marks it: the job answers its waiting callers with `no-store`, so the
 edge does not keep the result, and writes nothing to R2. If its write was
-already in flight, it deletes the key again once the write lands. A request that
+already under way, the purge waits for it before deleting, so neither R2 nor
+the edge purge completes ahead of a late write. A request that
 read a fresh R2 derivative just before the purge can still put that copy in
 Workers Cache after the edge purge, so callers that race with image traffic
 should repeat the purge after the 60-second transform deadline.
