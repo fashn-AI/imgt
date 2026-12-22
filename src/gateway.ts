@@ -13,6 +13,8 @@ interface GatewayDependencies {
   rateLimiter: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
+  // Authenticated callers only, so it bypasses the public rate limiter.
+  purge?: (request: Request) => Promise<Response>;
 }
 
 export async function handleGateway(
@@ -25,6 +27,7 @@ export async function handleGateway(
       { ok: true, configured: deps.allowedHosts.length > 0 },
       { headers: { "cache-control": "no-store" } },
     );
+  if (url.pathname === "/purge" && deps.purge) return deps.purge(request);
   if (request.method !== "GET" || url.pathname !== "/image")
     return errorResponse("not found", 404);
   try {
@@ -37,10 +40,14 @@ export async function handleGateway(
     let response = await deps.imageCache.fetch(
       canonicalCacheRequest(request, options),
     );
-    if (
-      CDN_CACHE_HIT_STATUSES.has(response.headers.get("cf-cache-status") ?? "")
-    ) {
+    const hit = CDN_CACHE_HIT_STATUSES.has(
+      response.headers.get("cf-cache-status") ?? "",
+    );
+    if (hit || response.headers.has("cache-tag")) {
       response = new Response(response.body, response);
+      response.headers.delete("cache-tag");
+    }
+    if (hit) {
       response.headers.set("x-imgt-cache", "EDGE");
       response.headers.delete("server-timing");
     }

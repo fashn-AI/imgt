@@ -4,6 +4,12 @@ import { handleImageJob, routeImage } from "../src/service";
 import { jobRequest } from "../src/jobs";
 import { handleGateway } from "../src/gateway";
 import type { SourceFetch } from "../src/source";
+import {
+  type EdgePurgeResult,
+  handlePurge,
+  handlePurgeJob,
+  purgeJobRequest,
+} from "../src/purge";
 
 export function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -53,8 +59,52 @@ export class MemoryBucket implements DerivativeBucket {
       customMetadata: { ...options.customMetadata },
     });
   }
-  async delete(key: string) {
-    this.objects.delete(key);
+  deleteCalls: string[][] = [];
+  async delete(keys: string | string[]) {
+    const list = typeof keys === "string" ? [keys] : keys;
+    this.deleteCalls.push([...list]);
+    for (const key of list) this.objects.delete(key);
+  }
+}
+
+// A Workers Cache stand-in: stores cacheable 200s by URL with their Cache-Tag
+// and answers repeats with cf-cache-status HIT until a tag purge removes them.
+export class EdgeCache {
+  readonly entries = new Map<
+    string,
+    { body: ArrayBuffer; headers: Headers; tags: string[] }
+  >();
+  readonly purges: string[][] = [];
+  constructor(
+    private readonly origin: { fetch(request: Request): Promise<Response> },
+  ) {}
+  async fetch(request: Request): Promise<Response> {
+    const entry = this.entries.get(request.url);
+    if (entry) {
+      const headers = new Headers(entry.headers);
+      headers.set("cf-cache-status", "HIT");
+      return new Response(entry.body.slice(0), { headers });
+    }
+    const response = await this.origin.fetch(request);
+    const cacheControl = response.headers.get("cache-control") ?? "";
+    if (response.status !== 200 || !/max-age=[1-9]/.test(cacheControl))
+      return response;
+    const body = await response.arrayBuffer();
+    const headers = new Headers(response.headers);
+    const tags = (headers.get("cache-tag") ?? "")
+      .split(",")
+      .map((tag) => tag.trim().toLowerCase())
+      .filter(Boolean);
+    this.entries.set(request.url, { body, headers, tags });
+    headers.set("cf-cache-status", "MISS");
+    return new Response(body.slice(0), { headers });
+  }
+  async purge({ tags }: { tags: string[] }): Promise<EdgePurgeResult> {
+    this.purges.push(tags);
+    const purged = new Set(tags.map((tag) => tag.toLowerCase()));
+    for (const [url, entry] of this.entries)
+      if (entry.tags.some((tag) => purged.has(tag))) this.entries.delete(url);
+    return { success: true, errors: [] };
   }
 }
 
@@ -73,6 +123,10 @@ export function createHarness(
     transform?: Transform;
     prepare?: (signal: AbortSignal) => Promise<void>;
     timeoutMs?: number;
+    purgeToken?: string;
+    // Puts the Workers Cache stand-in in front of the image entrypoint.
+    edgeCache?: boolean;
+    edgePurge?: (tags: string[]) => Promise<EdgePurgeResult>;
   } = {},
 ) {
   const bucket = new MemoryBucket();
@@ -114,15 +168,29 @@ export function createHarness(
         resize: (job) => imageJob(jobRequest(job)),
       }),
   };
+  const edge = new EdgeCache(imageCache);
+  const purgeJob = (sourceUrls: string[]) =>
+    handlePurgeJob(purgeJobRequest(sourceUrls), {
+      allowedHosts,
+      purge: (keys) => coordinator.purge(keys),
+    });
   const gateway = (request: Request) =>
     handleGateway(request, {
       allowedHosts,
-      imageCache,
+      imageCache: options.edgeCache ? edge : imageCache,
       rateLimiter: { limit: async () => ({ success: true }) },
+      purge: (request) =>
+        handlePurge(request, {
+          token: options.purgeToken,
+          allowedHosts,
+          purgeDerivatives: purgeJob,
+          purgeEdge: options.edgePurge ?? ((tags) => edge.purge({ tags })),
+        }),
     });
   return {
     bucket,
     store,
+    edge,
     imageCache,
     imageJob,
     gateway,

@@ -23,8 +23,15 @@ export type Transform = (
   deadline: number,
 ) => Promise<Response>;
 
+// A purge marks the job for its key, so a result produced from a source read
+// before the purge is neither persisted nor cached.
+interface JobState {
+  purged: boolean;
+}
+
 interface ResizedImage {
   body: ArrayBuffer;
+  state: JobState;
   etag: string;
   freshUntil: number;
   cacheStatus: "R2" | "MISS";
@@ -50,6 +57,7 @@ interface CoordinatorDependencies {
 
 export class TransformCoordinator {
   readonly #singleFlight = new SingleFlight<ResizeResult>();
+  readonly #jobs = new Map<string, JobState>();
   readonly #scheduler: TransformScheduler;
   constructor(private readonly deps: CoordinatorDependencies) {
     this.#scheduler = new TransformScheduler(
@@ -77,7 +85,7 @@ export class TransformCoordinator {
     try {
       const result = await this.#singleFlight.run(
         job.outputKey,
-        () => this.schedule(job),
+        () => this.track(job),
         (value) => value.persistence,
       );
       if ("error" in result) throw result.error;
@@ -94,7 +102,7 @@ export class TransformCoordinator {
         result.body,
         result.etag,
         result.cacheStatus,
-        remainingSeconds(result.freshUntil),
+        result.state.purged ? 0 : remainingSeconds(result.freshUntil),
         result.serverTiming,
       );
     } catch (cause) {
@@ -109,7 +117,51 @@ export class TransformCoordinator {
     }
   }
 
-  private async schedule(job: ResizeJob): Promise<ResizeResult> {
+  // Deletes these derivatives. A job already running for one of them may have
+  // read its source before the purge: it still answers its waiting callers,
+  // with no-store, but never writes R2 afterwards. Missing keys are success.
+  async purge(keys: readonly string[]): Promise<void> {
+    let interrupted = 0;
+    for (const key of keys) {
+      const state = this.#jobs.get(key);
+      if (state && !state.purged) {
+        state.purged = true;
+        interrupted++;
+      }
+    }
+    await this.deps.store.deleteMany(keys);
+    console.log(
+      JSON.stringify({
+        event: "derivatives_purged",
+        keys: keys.length,
+        interrupted,
+      }),
+    );
+  }
+
+  // The state lives as long as the single-flight entry: until persistence or
+  // invalidation settles.
+  private async track(job: ResizeJob): Promise<ResizeResult> {
+    const state: JobState = { purged: false };
+    this.#jobs.set(job.outputKey, state);
+    const forget = () => {
+      if (this.#jobs.get(job.outputKey) === state)
+        this.#jobs.delete(job.outputKey);
+    };
+    try {
+      const result = await this.schedule(job, state);
+      void Promise.resolve(result.persistence).then(forget, forget);
+      return result;
+    } catch (cause) {
+      forget();
+      throw cause;
+    }
+  }
+
+  private async schedule(
+    job: ResizeJob,
+    state: JobState,
+  ): Promise<ResizeResult> {
     const queuedAt = performance.now();
     const controller = new AbortController();
     const deadline = Date.now() + (this.deps.timeoutMs ?? TRANSFORM_TIMEOUT_MS);
@@ -122,6 +174,7 @@ export class TransformCoordinator {
         () =>
           this.generate(
             job,
+            state,
             controller,
             deadline,
             performance.now() - queuedAt,
@@ -142,6 +195,7 @@ export class TransformCoordinator {
 
   private async generate(
     job: ResizeJob,
+    state: JobState,
     controller: AbortController,
     deadline: number,
     admissionMs: number,
@@ -159,6 +213,7 @@ export class TransformCoordinator {
         etag: stored.etag,
         freshUntil: stored.freshUntil,
         cacheStatus: "R2",
+        state,
       };
     }
     if (!stored?.sourceValidator) await stored?.body.cancel();
@@ -240,15 +295,17 @@ export class TransformCoordinator {
       const etag =
         source.body === null ? stored!.etag : await contentEtag(body);
       const persistenceStarted = performance.now();
+      // A purge that arrives while the write is in flight deletes the key
+      // itself; deleting again after the write keeps the purge final.
       const persistence = (
-        remainingSeconds(freshUntil) > 0
-          ? this.deps.store.put(
-              job.outputKey,
-              body,
-              etag,
-              freshUntil,
-              source.validator,
-            )
+        remainingSeconds(freshUntil) > 0 && !state.purged
+          ? this.deps.store
+              .put(job.outputKey, body, etag, freshUntil, source.validator)
+              .then(() =>
+                state.purged
+                  ? this.deps.store.delete(job.outputKey)
+                  : undefined,
+              )
           : (invalidation ?? this.deps.store.delete(job.outputKey))
       )
         .then(() => {
@@ -282,6 +339,7 @@ export class TransformCoordinator {
         cacheStatus: source.body === null ? "R2" : "MISS",
         serverTiming,
         persistence,
+        state,
       };
     } catch (cause) {
       const error = controller.signal.aborted

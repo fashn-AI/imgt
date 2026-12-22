@@ -18,6 +18,8 @@ The Worker lives in `src/`, the image service in `container/`, the static demo
 in `public/`, and checks in `test/` and `scripts/`.
 Read `docs/architecture.md` before changing request flow.
 Preserve source-host validation, resource limits, deadlines, and deduplication.
+`POST /purge` relies on the per-source `Cache-Tag` on image responses and on
+deriving every R2 key from `imgt.config.ts`; keep both in step with cache keys.
 Review the renderer version in `container/renderer.ts` when changing image
 output or encoding defaults so incompatible results cannot share cache entries.
 

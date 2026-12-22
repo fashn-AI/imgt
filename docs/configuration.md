@@ -6,6 +6,7 @@ settings in your repository.
 | Location                | What belongs here                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Cloudflare dashboard    | Production `ALLOWED_HOSTS` and optional `CONTAINER_LOCATION_HINT` text variables, and the R2 lifecycle cleanup rule. |
+| Worker secrets          | Optional `PURGE_TOKEN`, which enables [purging](#purging-images).                                                    |
 | `.env`                  | Local source hosts; copy `.env.example` to get started.                                                              |
 | `wrangler.jsonc`        | Worker/container/bucket names, Cloudflare bindings, rate limiter and `keep_vars`.                                    |
 | `imgt.config.ts`        | Encoding defaults, source-file size limit, container sizes, idle times and cache lifetimes.                          |
@@ -114,6 +115,51 @@ encoding defaults change. WebP effort is part of the R2 and Workers Cache keys,
 so changing it re-encodes every cached image once. Changing a container's
 `vcpu` starts a fresh container for that role at the new size; cached images
 stay valid. See [capacity and rollout](deployment.md#capacity).
+
+## Purging images
+
+imgt keeps serving a derivative until its freshness runs out, even after the
+original is deleted: an origin sending `max-age=259200` keeps its resized copies
+for three days. `POST /purge` removes every cached size and quality of a source
+right away, from R2 and from Workers Cache.
+
+Purging is off until you add a **Secret** named `PURGE_TOKEN` in **Workers &
+Pages → your Worker → Settings → Variables and Secrets**, or with
+`npx wrangler secret put PURGE_TOKEN`. Use a long random value, for example
+from `openssl rand -hex 32`. No Cloudflare API token or zone ID is needed: the
+Worker purges its own cache.
+
+```bash
+curl -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \
+  -H "Authorization: Bearer $PURGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"urls": ["https://cdn.example.com/photo.jpg"]}'
+```
+
+Send the source URLs exactly as clients put them in `url=`; a fragment is
+ignored, but a different query string is a different source. One request takes
+up to 100 URLs, and every URL must be an HTTPS URL on an allowed host. If any is
+not, the response is `400` with an `invalid` list and nothing is purged.
+
+| Response | Meaning                                                                                                   |
+| -------- | --------------------------------------------------------------------------------------------------------- |
+| `200`    | `{"urls": 1, "derivatives": 192}`: every width and quality key was deleted. Missing images count as done. |
+| `400`    | Malformed body, more than 100 URLs, or invalid URLs.                                                      |
+| `401`    | Missing or wrong bearer token.                                                                            |
+| `403`    | `PURGE_TOKEN` is not set.                                                                                 |
+| `502`    | R2 deletion failed; the edge was not purged. Retry.                                                       |
+| `503`    | R2 is clear but the Workers Cache purge failed or was rate limited. Retry after `Retry-After`.            |
+
+Purging is idempotent, so retry the whole request on any `5xx`. Purge requests
+skip the public image rate limiter, but Cloudflare limits Workers Cache purges
+to five calls per minute with bursts of 25, whatever the plan. Batch URLs into
+one request rather than sending one request per image. Images cached at the edge
+before this feature was deployed carry no tag and expire on their own schedule.
+
+A transform that was already running when the purge arrived still answers its
+waiting requests, with `Cache-Control: no-store`, and does not write R2. If your
+deletion can race with new image requests, repeat the purge after the 60-second
+transform deadline. See [purging](architecture.md#purging).
 
 ## Container sizes
 
