@@ -194,7 +194,7 @@ export class ImgtNativeImageTransformer extends DurableObject<Env> {
     );
   }
 
-  // Goes through the coordinator, which knows the jobs still being saved.
+  // Goes through the coordinator, which stops running jobs from saving.
   async purge(keys: string[]): Promise<void> {
     if (!this.#coordinator) throw new Error("unknown container");
     await this.#coordinator.purge(keys);

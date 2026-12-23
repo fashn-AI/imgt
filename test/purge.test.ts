@@ -321,35 +321,74 @@ test("an edge purge failure is reported as retryable after R2 is cleared", async
   assert.equal(h.bucket.objects.size, 0);
 });
 
-test("a purge waits for running jobs, then deletes what they saved", async () => {
+test("a running transform does not delay a purge, answers with no-store and never persists", async () => {
   const transforming = deferred();
   const release = deferred();
   const h = createHarness({
     purgeToken: TOKEN,
     edgeCache: true,
-    transform: async (body) => {
+    transform: async (body, job) => {
       await new Response(body).arrayBuffer();
+      if (job.sourceUrl === OTHER) return new Response("webp-other");
       transforming.resolve();
       await release.promise;
       return new Response("webp-before-purge");
     },
   });
+  await h.gateway(sourceRequest(OTHER, 640, 77));
+  await h.drain();
+  assert.equal(h.bucket.objects.size, 1);
+  const pending = Promise.all([
+    h.gateway(imageRequest()),
+    h.gateway(imageRequest()),
+  ]);
+  await transforming.promise;
+  // The purge finishes while the transform is still running.
+  const purged = await h.gateway(purgeRequest({ urls: [SOURCE, OTHER] }));
+  assert.equal(purged.status, 200);
+  assert.equal(h.bucket.objects.size, 0);
+  assert.equal(h.edge.entries.size, 0);
+  release.resolve();
+  for (const response of await pending) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+  await h.drain();
+  assert.equal(h.bucket.puts, 1); // Only the other source, before the purge.
+  assert.equal(h.bucket.objects.size, 0);
+  assert.equal(h.edge.entries.size, 0);
+});
+
+test("a purge waits for an in-flight R2 write, deletes it, then purges the edge", async () => {
+  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
   const writing = deferred();
   h.bucket.putGate = writing.promise;
-  const image = h.gateway(imageRequest());
-  await transforming.promise;
-  const purging = h.gateway(purgeRequest({ urls: [SOURCE] }));
-
-  // Nothing is deleted while the transform or its R2 write is unfinished.
-  release.resolve();
-  assert.equal((await image).status, 200);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  const first = await h.gateway(imageRequest());
+  assert.equal(first.headers.get("x-imgt-cache"), "MISS");
   assert.equal(h.bucket.puts, 1);
-  assert.deepEqual(h.bucket.deleteCalls, []);
-  assert.deepEqual(h.edge.purges, []);
+  assert.equal(h.edge.entries.size, 1);
 
+  let finished = false;
+  const purging = h
+    .gateway(purgeRequest({ urls: [SOURCE] }))
+    .then((response) => {
+      finished = true;
+      return response;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // Neither R2 deletion nor the edge purge may finish before the write lands.
+  assert.equal(finished, false);
+  assert.deepEqual(h.edge.purges, []);
   writing.resolve();
   assert.equal((await purging).status, 200);
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
+
+  // The next request starts a new job and persists normally.
+  h.bucket.putGate = undefined;
+  const next = await h.gateway(imageRequest());
+  assert.equal(next.headers.get("x-imgt-cache"), "MISS");
+  assert.equal(h.downloads, 2);
+  await h.drain();
+  assert.equal(h.bucket.objects.size, 1);
 });

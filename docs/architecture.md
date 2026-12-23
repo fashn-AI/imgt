@@ -71,7 +71,7 @@ The coordinator rechecks R2 within that job to cover races with earlier writes.
 ```text
 POST /purge
   → gateway: check the bearer token and source URLs, compute every R2 key
-  → primary Durable Object (RPC): wait for running jobs, delete from R2
+  → primary Durable Object (RPC): mark running jobs, delete from R2
   → image entrypoint (RPC): ctx.cache.purge({ tags })
 ```
 
@@ -81,11 +81,12 @@ only reaches the entrypoint that calls it, and zone purges do not reach Workers
 Cache, so the purge runs inside the image entrypoint. `EDGE_CACHE_VERSION` in
 the cache key keeps entries from before tagging from being served.
 
-R2 goes first, or a request could refill the edge from R2. The coordinator waits
-for running jobs on the purged keys, up to the 60-second transform deadline, so
-the deletion also covers what they save. A response already on its way to the
-edge can still be cached just after the purge; repeating the purge a minute
-later removes it.
+R2 goes first, or a request could refill the edge from R2. A job still running
+may have read its source before the purge, so the coordinator marks it: it
+answers its callers with `no-store` and never writes R2. The purge does not wait
+for the transform, only for an R2 write already under way. A response already on
+its way to the edge can still be cached just after the purge; repeating the
+purge a minute later removes it.
 
 ## Validation and resource limits
 
