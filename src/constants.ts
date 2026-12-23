@@ -5,6 +5,8 @@ export const DERIVATIVE_PREFIX = `derivatives/${RENDERER_VERSION}`;
 // Workers Cache entries are shared across Worker versions. Bump this to start
 // fresh entries without re-encoding; 2 is the first with purge tags.
 export const EDGE_CACHE_VERSION = "2";
+// Cloudflare allows five Workers Cache purges per minute in the whole account.
+export const EDGE_PURGE_INTERVAL_MS = 12_000;
 // One coordinator handles every cache miss, so these cover all traffic.
 export const MAX_DISTINCT_JOBS = 512;
 // Active jobs mostly wait on R2 and origins. The tier dispatcher separately

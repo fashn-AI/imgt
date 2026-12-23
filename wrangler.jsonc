@@ -65,6 +65,19 @@
       }
     ]
   },
+  "queues": {
+    "producers": [{ "binding": "EDGE_PURGES", "queue": "imgt-edge-purges" }],
+    "consumers": [
+      {
+        "queue": "imgt-edge-purges",
+        "max_batch_size": 100,
+        "max_concurrency": 1,
+        "max_retries": 30,
+        "retry_delay": 60,
+        "dead_letter_queue": "imgt-edge-purges-failed"
+      }
+    ]
+  },
   "r2_buckets": [
     {
       "binding": "DERIVATIVES",

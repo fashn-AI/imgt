@@ -3,14 +3,14 @@ import { DERIVATIVE_PREFIX } from "./constants";
 import { errorResponse, ImageError, logError } from "./http";
 import { derivativeKey, normalizeSourceUrl, sourceCacheTag } from "./options";
 
-// Workers Cache accepts up to 100 tags per purge, and each source has one.
+// A queue batch takes up to 100 messages, and each source has one tag.
 export const MAX_PURGE_URLS = 100;
 
 interface PurgeDependencies {
   token: string | undefined;
   allowedHosts: readonly string[];
   purgeDerivatives: (keys: string[]) => Promise<void>;
-  purgeEdge: (tags: string[]) => Promise<void>;
+  edgePurges: Pick<Queue<string>, "sendBatch">;
 }
 
 // https://developers.cloudflare.com/workers/examples/protect-against-timing-attacks/
@@ -75,13 +75,16 @@ export async function handlePurge(
   try {
     const keys = await Promise.all([...sources].map(sourceDerivativeKeys));
     const tags = await Promise.all([...sources].map(sourceCacheTag));
+    const messages = tags.map((body) => ({ body }));
     // R2 first, or a request could refill the edge from R2.
     await deps.purgeDerivatives(keys.flat());
-    await deps.purgeEdge(tags);
+    await deps.edgePurges.sendBatch(messages);
+    // Again later, for responses that were already on their way to the edge.
+    await deps.edgePurges.sendBatch(messages, { delaySeconds: 60 });
   } catch (cause) {
     // Deleting twice is harmless, so callers retry the whole request.
     logError("purge_failed", cause);
     return errorResponse("purge failed, retry later", 503, "60");
   }
-  return Response.json({ purged: sources.size }, { headers });
+  return Response.json({ accepted: sources.size }, { status: 202, headers });
 }

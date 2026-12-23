@@ -126,7 +126,6 @@ export function createHarness(
     purgeToken?: string;
     // Puts the Workers Cache stand-in in front of the image entrypoint.
     edgeCache?: boolean;
-    edgePurge?: (tags: string[]) => Promise<void>;
   } = {},
 ) {
   const bucket = new MemoryBucket();
@@ -169,6 +168,17 @@ export function createHarness(
       }),
   };
   const edge = new EdgeCache(imageCache);
+  let queued: { tag: string; delay: number }[] = [];
+  const edgePurges = {
+    async sendBatch(
+      messages: Iterable<MessageSendRequest<string>>,
+      options?: QueueSendBatchOptions,
+    ) {
+      for (const { body } of messages)
+        queued.push({ tag: body, delay: options?.delaySeconds ?? 0 });
+      return { metadata: { metrics: {} } } as QueueSendBatchResponse;
+    },
+  };
   const gateway = (request: Request) =>
     handleGateway(request, {
       allowedHosts,
@@ -179,7 +189,7 @@ export function createHarness(
           token: options.purgeToken,
           allowedHosts,
           purgeDerivatives: (keys) => coordinator.purge(keys),
-          purgeEdge: options.edgePurge ?? ((tags) => edge.purge(tags)),
+          edgePurges,
         }),
     });
   return {
@@ -194,6 +204,13 @@ export function createHarness(
     },
     get transforms() {
       return transforms;
+    },
+    edgePurges,
+    // Delivers queued edge purges in one batch, as the queue consumer does.
+    async deliverEdgePurges(elapsedSeconds = 0) {
+      const due = queued.filter(({ delay }) => delay <= elapsedSeconds);
+      queued = queued.filter(({ delay }) => delay > elapsedSeconds);
+      if (due.length) await edge.purge(due.map(({ tag }) => tag));
     },
     async drain() {
       while (background.length) await Promise.all(background.splice(0));

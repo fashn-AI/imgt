@@ -34,6 +34,11 @@ Builds restores the image references and preserves `ALLOWED_HOSTS`. Retry the
 production build or push a commit to the production branch; no application code
 change is needed to restore the references.
 
+Deploying also creates the queues for [purging](configuration.md#purging-images).
+The token Workers Builds generates by default does not list Queues access. If a
+deployment fails on queue permissions, add **Account → Queues → Edit** to the
+token under **My Profile → API Tokens** and retry.
+
 Complete the [R2 lifecycle setup](#storage-cleanup) before using the deployment
 in production. The bucket is provisioned automatically; image expiration is not.
 
@@ -69,9 +74,11 @@ For a second copy in the same account, change all of these before deploying:
 | `containers[0].name`         | `shop-images-transformer`                      |
 | `r2_buckets[0].bucket_name`  | `shop-images`                                 |
 | `ratelimits[0].namespace_id` | A numeric string unused by your other limiters |
+| `queue`, in both `queues` entries | `shop-images-edge-purges`                 |
+| `dead_letter_queue`          | `shop-images-edge-purges-failed`               |
 
-Keep the binding names (`DERIVATIVES`, `IMGT_NATIVE_TRANSFORMER`, and
-`IMAGE_RATE_LIMITER`) and Durable Object class names unchanged. Do not rename
+Keep the binding names (`DERIVATIVES`, `IMGT_NATIVE_TRANSFORMER`, `EDGE_PURGES`
+and `IMAGE_RATE_LIMITER`) and Durable Object class names unchanged. Do not rename
 an existing installation's container or bucket just to apply an upgrade.
 Resource names and allowlisted hosts belong to that installation.
 

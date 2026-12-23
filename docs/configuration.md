@@ -120,8 +120,9 @@ stay valid. See [capacity and rollout](deployment.md#capacity).
 
 imgt keeps serving a derivative until its freshness runs out, even after the
 original is deleted: an origin sending `max-age=259200` keeps its resized copies
-for three days. `POST /purge` removes every cached size and quality of a source
-right away, from R2 and from Workers Cache.
+for three days. `POST /purge` deletes every cached size and quality of a source
+from R2 right away, and queues its removal from Workers Cache, which usually
+takes a few seconds.
 
 Purging is off until you add a **Secret** named `PURGE_TOKEN` in **Workers &
 Pages → your Worker → Settings → Variables and Secrets**, or with
@@ -141,20 +142,20 @@ as clients put them in `url=`. A different query string is a different source.
 
 | Response | Meaning                                                                                |
 | -------- | -------------------------------------------------------------------------------------- |
-| `200`    | `{"purged": 1}`: the number of sources purged. Images never cached count as purged.    |
+| `202`    | `{"accepted": 1}`: deleted from R2, and the Workers Cache purge is queued.             |
 | `400`    | Malformed body, or an `invalid` list of URLs `/image` would refuse. Nothing is purged. |
 | `401`    | Missing or wrong bearer token.                                                         |
 | `403`    | `PURGE_TOKEN` is not set.                                                              |
-| `503`    | R2 or Workers Cache failed, or the purge was rate limited. Retry after `Retry-After`.  |
+| `503`    | R2 or the queue failed. Retry after `Retry-After`.                                     |
 
-Purging twice is harmless, so retry the whole request on any `5xx`. Cloudflare
-allows five Workers Cache purges per minute with bursts of 25 on every plan, so
-batch URLs into one request.
+Purging twice is harmless, so retry the whole request on any `5xx`. After a
+`202` there is nothing left to retry: the queue stays within Cloudflare's purge
+limit and retries for you. Deleting thousands of images at once takes longer, at
+about 250 sources per minute; see [purging](architecture.md#purging). Watch the
+`imgt-edge-purges-failed` queue for purges that kept failing.
 
-If the image may be in use while you purge it, purge again a minute later; see
-[purging](architecture.md#purging). Copies already in a browser cannot be purged.
-Local `wrangler dev` has no Workers Cache, so there a purge clears R2 and then
-returns `503`.
+Copies already in a browser cannot be purged. Local `wrangler dev` has no
+Workers Cache, so there the queued purge logs an error and retries.
 
 ## Container sizes
 

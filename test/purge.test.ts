@@ -90,10 +90,10 @@ test("purge skips the public rate limiter and leaves it unspent", async () => {
         token: TOKEN,
         allowedHosts: ["images.unsplash.com"],
         purgeDerivatives: async () => {},
-        purgeEdge: async () => {},
+        edgePurges: createHarness().edgePurges,
       }),
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 202);
   assert.equal(limited, 0);
 });
 
@@ -113,9 +113,9 @@ test("purge deletes all 192 R2 keys of a source in batches and keeps other sourc
   assert.equal(h.bucket.objects.size, 6);
 
   const response = await h.gateway(purgeRequest({ urls: [SOURCE] }));
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 202);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), { purged: 1 });
+  assert.deepEqual(await response.json(), { accepted: 1 });
   const expected = await allKeys(SOURCE);
   assert.equal(expected.length, 192);
   assert.equal(new Set(expected).size, 192);
@@ -130,7 +130,7 @@ test("purge deletes all 192 R2 keys of a source in batches and keeps other sourc
     { length: 6 },
     (_, i) => `https://images.unsplash.com/${i}.jpg`,
   );
-  assert.equal((await h.gateway(purgeRequest({ urls: many }))).status, 200);
+  assert.equal((await h.gateway(purgeRequest({ urls: many }))).status, 202);
   assert.deepEqual(
     h.bucket.deleteCalls.map((keys) => keys.length),
     [1000, 152],
@@ -145,15 +145,17 @@ test("purge retries a failed R2 batch once, like other store calls", async () =>
     if (failures-- > 0) throw new Error("delete: injected R2 failure (10001)");
     await deleteKeys(keys);
   };
-  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 200);
+  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 202);
   assert.equal(h.bucket.deleteCalls.length, 1);
 
   // A failure that survives the retry reports an error and skips the edge.
   h.bucket.delete = async () => {
     throw new Error("delete: injected R2 failure (10001)");
   };
+  await h.deliverEdgePurges(60);
   const failed = await h.gateway(purgeRequest({ urls: [SOURCE] }));
   assert.equal(failed.status, 503);
+  await h.deliverEdgePurges(60);
   assert.equal(h.edge.purges.length, 1);
 });
 
@@ -177,7 +179,8 @@ test("image responses carry the source tag and purge removes every size from the
 
   // The fragment is dropped before caching, so it is dropped before purging.
   const response = await h.gateway(purgeRequest({ urls: [`${SOURCE}#top`] }));
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 202);
+  await h.deliverEdgePurges();
   assert.deepEqual(h.edge.purges, [[tag(SOURCE)]]);
   assert.equal(h.edge.entries.size, 3);
   for (const entry of h.edge.entries.values())
@@ -208,7 +211,8 @@ test("after a purge the next request misses, refetches the source and drops a re
   );
   assert.equal(h.downloads, 1);
 
-  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 200);
+  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 202);
+  await h.deliverEdgePurges();
   assert.equal(h.bucket.objects.size, 0);
   const refetched = await h.gateway(imageRequest());
   assert.equal(refetched.status, 200);
@@ -219,7 +223,8 @@ test("after a purge the next request misses, refetches the source and drops a re
 
   // The usual case: the original was deleted before the purge.
   status = 404;
-  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 200);
+  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 202);
+  await h.deliverEdgePurges();
   const removed = await h.gateway(imageRequest());
   assert.equal(removed.status, 404);
   assert.equal(removed.headers.get("cache-control"), "no-store");
@@ -294,8 +299,9 @@ test("purging is idempotent, including sources that were never cached", async ()
     const response = await h.gateway(
       purgeRequest({ urls: [SOURCE, SOURCE, OTHER] }),
     );
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { purged: 2 });
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { accepted: 2 });
+    await h.deliverEdgePurges();
   }
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
@@ -305,20 +311,30 @@ test("purging is idempotent, including sources that were never cached", async ()
   ]);
 });
 
-test("an edge purge failure is reported as retryable after R2 is cleared", async () => {
-  const h = createHarness({
-    purgeToken: TOKEN,
-    edgePurge: async () => {
-      throw new Error("rate limited");
-    },
-  });
+test("the edge purge repeats a minute later for a response that was in transit", async () => {
+  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
   await h.gateway(imageRequest());
   await h.drain();
+  const [entry] = h.edge.entries;
+  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 202);
+  await h.deliverEdgePurges();
+  assert.equal(h.edge.entries.size, 0);
+  h.edge.entries.set(...entry);
+  await h.deliverEdgePurges();
+  assert.equal(h.edge.entries.size, 1);
+  await h.deliverEdgePurges(60);
+  assert.equal(h.edge.entries.size, 0);
+});
+
+test("a purge that cannot be queued is retryable", async () => {
+  const h = createHarness({ purgeToken: TOKEN });
+  h.edgePurges.sendBatch = async () => {
+    throw new Error("queue unavailable");
+  };
   const response = await h.gateway(purgeRequest({ urls: [SOURCE] }));
   assert.equal(response.status, 503);
   assert.equal(response.headers.get("retry-after"), "60");
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.equal(h.bucket.objects.size, 0);
 });
 
 test("a running transform does not delay a purge, answers with no-store and never persists", async () => {
@@ -345,7 +361,8 @@ test("a running transform does not delay a purge, answers with no-store and neve
   await transforming.promise;
   // The purge finishes while the transform is still running.
   const purged = await h.gateway(purgeRequest({ urls: [SOURCE, OTHER] }));
-  assert.equal(purged.status, 200);
+  assert.equal(purged.status, 202);
+  await h.deliverEdgePurges();
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
   release.resolve();
@@ -378,9 +395,11 @@ test("a purge waits for an in-flight R2 write, deletes it, then purges the edge"
   await new Promise((resolve) => setTimeout(resolve, 10));
   // Neither R2 deletion nor the edge purge may finish before the write lands.
   assert.equal(finished, false);
+  await h.deliverEdgePurges(60);
   assert.deepEqual(h.edge.purges, []);
   writing.resolve();
-  assert.equal((await purging).status, 200);
+  assert.equal((await purging).status, 202);
+  await h.deliverEdgePurges();
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
 
