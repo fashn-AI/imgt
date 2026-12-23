@@ -85,6 +85,10 @@ export class SingleFlight<T> {
     return this.#jobs.has(key);
   }
 
+  get(key: string): Promise<T> | undefined {
+    return this.#jobs.get(key);
+  }
+
   run(
     key: string,
     task: () => Promise<T>,

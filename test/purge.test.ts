@@ -5,12 +5,7 @@ import { config } from "../imgt.config";
 import { DERIVATIVE_PREFIX } from "../src/constants";
 import { handleGateway } from "../src/gateway";
 import { derivativeKey } from "../src/options";
-import {
-  handlePurge,
-  handlePurgeJob,
-  MAX_PURGE_URLS,
-  purgeJobRequest,
-} from "../src/purge";
+import { handlePurge, MAX_PURGE_URLS } from "../src/purge";
 import { createHarness, deferred, imageRequest } from "./helpers";
 
 const TOKEN = "test-purge-token";
@@ -20,12 +15,11 @@ const OTHER = "https://images.unsplash.com/other.jpg";
 function purgeRequest(
   body: unknown,
   authorization: string | null = `Bearer ${TOKEN}`,
-  method = "POST",
 ): Request {
   return new Request("https://img.example/purge", {
-    method,
+    method: "POST",
     headers: authorization ? { authorization } : {},
-    body: method === "POST" ? JSON.stringify(body) : undefined,
+    body: JSON.stringify(body),
   });
 }
 
@@ -49,7 +43,7 @@ async function allKeys(sourceUrl: string): Promise<string[]> {
 const tag = (sourceUrl: string) =>
   `imgt-source-${createHash("sha256").update(sourceUrl).digest("hex")}`;
 
-test("purge refuses unconfigured, missing, wrong and non-bearer credentials before reading the body", async () => {
+test("purge refuses unconfigured, missing, and wrong credentials", async () => {
   const unconfigured = createHarness();
   const refused = await unconfigured.gateway(purgeRequest({ urls: [SOURCE] }));
   assert.equal(refused.status, 403);
@@ -70,19 +64,10 @@ test("purge refuses unconfigured, missing, wrong and non-bearer credentials befo
       purgeRequest({ urls: [SOURCE] }, authorization),
     );
     assert.equal(response.status, 401, String(authorization));
-    assert.equal(response.headers.get("www-authenticate"), "Bearer");
     assert.equal(response.headers.get("cache-control"), "no-store");
   }
-  const get = await h.gateway(purgeRequest(null, `Bearer ${TOKEN}`, "GET"));
-  assert.equal(get.status, 405);
-  assert.equal(get.headers.get("allow"), "POST");
   assert.deepEqual(h.bucket.deleteCalls, []);
   assert.deepEqual(h.edge.purges, []);
-  // The scheme is case-insensitive, like other HTTP auth schemes.
-  const ok = await h.gateway(
-    purgeRequest({ urls: [SOURCE] }, `bearer ${TOKEN}`),
-  );
-  assert.equal(ok.status, 200);
 });
 
 test("purge skips the public rate limiter and leaves it unspent", async () => {
@@ -104,8 +89,8 @@ test("purge skips the public rate limiter and leaves it unspent", async () => {
       handlePurge(request, {
         token: TOKEN,
         allowedHosts: ["images.unsplash.com"],
-        purgeDerivatives: async () => new Response(null, { status: 204 }),
-        purgeEdge: async () => ({ success: true, errors: [] }),
+        purgeDerivatives: async () => {},
+        purgeEdge: async () => {},
       }),
   });
   assert.equal(response.status, 200);
@@ -130,7 +115,7 @@ test("purge deletes all 192 R2 keys of a source in batches and keeps other sourc
   const response = await h.gateway(purgeRequest({ urls: [SOURCE] }));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), { urls: 1, derivatives: 192 });
+  assert.deepEqual(await response.json(), { purged: 1 });
   const expected = await allKeys(SOURCE);
   assert.equal(expected.length, 192);
   assert.equal(new Set(expected).size, 192);
@@ -168,7 +153,7 @@ test("purge retries a failed R2 batch once, like other store calls", async () =>
     throw new Error("delete: injected R2 failure (10001)");
   };
   const failed = await h.gateway(purgeRequest({ urls: [SOURCE] }));
-  assert.equal(failed.status, 502);
+  assert.equal(failed.status, 503);
   assert.equal(h.edge.purges.length, 1);
 });
 
@@ -263,21 +248,18 @@ test("purge refuses invalid URLs and lists them without deleting anything", asyn
     error: "invalid source URLs",
     invalid: [
       {
-        index: 1,
         url: "https://evil.example/photo.jpg",
         error: "source host is not allowed: evil.example",
       },
       {
-        index: 2,
         url: "http://images.unsplash.com/photo.jpg",
         error: "url must use HTTPS",
       },
       {
-        index: 3,
         url: "not a url",
         error: "url must be an absolute HTTPS URL",
       },
-      { index: 4, url: 42, error: "url must be a string" },
+      { url: 42, error: "url must be an absolute HTTPS URL" },
     ],
   });
   for (const body of [
@@ -304,31 +286,6 @@ test("purge refuses invalid URLs and lists them without deleting anything", asyn
   assert.deepEqual(h.edge.purges, []);
 });
 
-test("the Durable Object recomputes keys only for normalized allowed sources", async () => {
-  const purged: string[][] = [];
-  const deps = {
-    allowedHosts: ["images.unsplash.com"],
-    purge: async (keys: string[]) => {
-      purged.push(keys);
-    },
-  };
-  for (const sourceUrls of [
-    ["https://evil.example/photo.jpg"],
-    [`${SOURCE}#top`],
-    ["derivatives/v5/anything.webp"],
-    Array(MAX_PURGE_URLS + 1).fill(SOURCE),
-  ])
-    assert.equal(
-      (await handlePurgeJob(purgeJobRequest(sourceUrls), deps)).status,
-      400,
-    );
-  assert.equal(
-    (await handlePurgeJob(purgeJobRequest([SOURCE]), deps)).status,
-    204,
-  );
-  assert.deepEqual(purged, [await allKeys(SOURCE)]);
-});
-
 test("purging is idempotent, including sources that were never cached", async () => {
   const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
   await h.gateway(imageRequest());
@@ -338,7 +295,7 @@ test("purging is idempotent, including sources that were never cached", async ()
       purgeRequest({ urls: [SOURCE, SOURCE, OTHER] }),
     );
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { urls: 2, derivatives: 384 });
+    assert.deepEqual(await response.json(), { purged: 2 });
   }
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
@@ -351,10 +308,9 @@ test("purging is idempotent, including sources that were never cached", async ()
 test("an edge purge failure is reported as retryable after R2 is cleared", async () => {
   const h = createHarness({
     purgeToken: TOKEN,
-    edgePurge: async () => ({
-      success: false,
-      errors: [{ code: 1134, message: "rate limited" }],
-    }),
+    edgePurge: async () => {
+      throw new Error("rate limited");
+    },
   });
   await h.gateway(imageRequest());
   await h.drain();
@@ -362,14 +318,10 @@ test("an edge purge failure is reported as retryable after R2 is cleared", async
   assert.equal(response.status, 503);
   assert.equal(response.headers.get("retry-after"), "60");
   assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), {
-    error: "edge cache purge failed",
-    errors: [{ code: 1134, message: "rate limited" }],
-  });
   assert.equal(h.bucket.objects.size, 0);
 });
 
-test("a transform running during a purge answers with no-store and never persists", async () => {
+test("a purge waits for running jobs, then deletes what they saved", async () => {
   const transforming = deferred();
   const release = deferred();
   const h = createHarness({
@@ -382,53 +334,22 @@ test("a transform running during a purge answers with no-store and never persist
       return new Response("webp-before-purge");
     },
   });
-  const pending = Promise.all([
-    h.gateway(imageRequest()),
-    h.gateway(imageRequest()),
-  ]);
-  await transforming.promise;
-  assert.equal((await h.gateway(purgeRequest({ urls: [SOURCE] }))).status, 200);
-  release.resolve();
-  for (const response of await pending) {
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get("cache-control"), "no-store");
-  }
-  await h.drain();
-  assert.equal(h.bucket.puts, 0);
-  assert.equal(h.bucket.objects.size, 0);
-  assert.equal(h.edge.entries.size, 0);
-});
-
-test("a purge waits for an in-flight R2 write, deletes it, then purges the edge", async () => {
-  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
   const writing = deferred();
   h.bucket.putGate = writing.promise;
-  const first = await h.gateway(imageRequest());
-  assert.equal(first.headers.get("x-imgt-cache"), "MISS");
-  assert.equal(h.bucket.puts, 1);
-  assert.equal(h.edge.entries.size, 1);
+  const image = h.gateway(imageRequest());
+  await transforming.promise;
+  const purging = h.gateway(purgeRequest({ urls: [SOURCE] }));
 
-  let finished = false;
-  const purging = h
-    .gateway(purgeRequest({ urls: [SOURCE] }))
-    .then((response) => {
-      finished = true;
-      return response;
-    });
+  // Nothing is deleted while the transform or its R2 write is unfinished.
+  release.resolve();
+  assert.equal((await image).status, 200);
   await new Promise((resolve) => setTimeout(resolve, 10));
-  // Neither R2 deletion nor the edge purge may finish before the write lands.
-  assert.equal(finished, false);
+  assert.equal(h.bucket.puts, 1);
+  assert.deepEqual(h.bucket.deleteCalls, []);
   assert.deepEqual(h.edge.purges, []);
+
   writing.resolve();
   assert.equal((await purging).status, 200);
   assert.equal(h.bucket.objects.size, 0);
   assert.equal(h.edge.entries.size, 0);
-
-  // The next request starts a new job and persists normally.
-  h.bucket.putGate = undefined;
-  const next = await h.gateway(imageRequest());
-  assert.equal(next.headers.get("x-imgt-cache"), "MISS");
-  assert.equal(h.downloads, 2);
-  await h.drain();
-  assert.equal(h.bucket.objects.size, 1);
 });

@@ -6,12 +6,7 @@ import { MAX_SOURCE_BYTES, TRANSFORM_TIMEOUT_MS } from "./constants";
 import { TransformCoordinator } from "./coordinator";
 import { handleGateway } from "./gateway";
 import { failureResponse } from "./http";
-import {
-  type EdgePurgeResult,
-  handlePurge,
-  handlePurgeJob,
-  purgeJobRequest,
-} from "./purge";
+import { handlePurge } from "./purge";
 import { containerName, fetchResizeJob, type ResizeJob } from "./jobs";
 import { routeImage, handleImageJob } from "./service";
 import { DerivativeStore } from "./store";
@@ -37,7 +32,7 @@ interface Env {
   CF_VERSION_METADATA: { id: string; tag: string; timestamp: string };
   DERIVATIVES: R2Bucket;
   IMAGE_RATE_LIMITER: RateLimit;
-  // Bearer token for POST /purge; purging is refused while it is unset.
+  // Optional secret that enables POST /purge.
   PURGE_TOKEN?: string;
 }
 
@@ -189,13 +184,6 @@ export class ImgtNativeImageTransformer extends DurableObject<Env> {
       );
     if (this.#role === "overflow")
       return idle.run(() => this.overflowRequest(request));
-    if (new URL(request.url).pathname === "/purge")
-      return idle.run(() =>
-        handlePurgeJob(request, {
-          allowedHosts: this.#allowedHosts,
-          purge: (keys) => this.#coordinator!.purge(keys),
-        }),
-      );
     return idle.run(() =>
       handleImageJob(request, {
         allowedHosts: this.#allowedHosts,
@@ -204,6 +192,12 @@ export class ImgtNativeImageTransformer extends DurableObject<Env> {
         waitUntil: (promise) => this.ctx.waitUntil(promise),
       }),
     );
+  }
+
+  // Goes through the coordinator, which knows the jobs still being saved.
+  async purge(keys: string[]): Promise<void> {
+    if (!this.#coordinator) throw new Error("unknown container");
+    await this.#coordinator.purge(keys);
   }
 
   // Requests from the primary object only: the Worker never routes here.
@@ -253,28 +247,20 @@ export class ImgtImageCache extends WorkerEntrypoint<Env> {
     });
   }
 
-  // Workers Cache purges only reach the entrypoint that calls them, so the
-  // purge runs here, where the images are cached. RPC calls skip the cache.
-  async purgeTags(tags: string[]): Promise<EdgePurgeResult> {
-    if (!this.ctx.cache)
-      return {
-        success: false,
-        errors: [{ code: 0, message: "Workers Cache purge is unavailable" }],
-      };
-    const { success, errors } = await this.ctx.cache.purge({ tags });
-    return {
-      success,
-      errors: errors.map(({ code, message }) => ({ code, message })),
-    };
+  // A Workers Cache purge only reaches the entrypoint that calls it.
+  async purge(tags: string[]): Promise<void> {
+    const result = await this.ctx.cache?.purge({ tags });
+    if (!result?.success)
+      throw new Error(
+        `Workers Cache purge failed: ${JSON.stringify(result?.errors)}`,
+      );
   }
 }
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const imageCache = (
-      ctx.exports as unknown as {
-        ImgtImageCache: Fetcher<ImgtImageCache>;
-      }
+      ctx.exports as unknown as { ImgtImageCache: Fetcher<ImgtImageCache> }
     ).ImgtImageCache;
     const allowedHosts = parseAllowedHosts(env.ALLOWED_HOSTS);
     const response = await handleGateway(request, {
@@ -285,9 +271,9 @@ export default {
         handlePurge(request, {
           token: env.PURGE_TOKEN,
           allowedHosts,
-          purgeDerivatives: (sourceUrls) =>
-            transformerStub(env, "primary").fetch(purgeJobRequest(sourceUrls)),
-          purgeEdge: (tags) => imageCache.purgeTags(tags),
+          purgeDerivatives: (keys) =>
+            transformerStub(env, "primary").purge(keys),
+          purgeEdge: (tags) => imageCache.purge(tags),
         }),
     });
     // Attach outside the image cache, so every response identifies live code.

@@ -66,42 +66,26 @@ The coordinator rechecks R2 within that job to cover races with earlier writes.
 
 ## Purging
 
-Derivative freshness follows the source, so a deleted original stays visible
-until then. `POST /purge` with `Authorization: Bearer PURGE_TOKEN` and
-`{"urls": [...]}` removes a source's images at once:
+`POST /purge` removes a source's images before their freshness runs out:
 
 ```text
 POST /purge
-  → gateway: bearer token (constant time), body, same URL validation as /image
-  → primary Durable Object: recompute every width × quality R2 key, mark
-    running jobs for those keys, delete in batches of 1,000
-  → image entrypoint: ctx.cache.purge({ tags }) on Workers Cache
+  → gateway: check the bearer token and source URLs, compute every R2 key
+  → primary Durable Object (RPC): wait for running jobs, delete from R2
+  → image entrypoint (RPC): ctx.cache.purge({ tags })
 ```
 
-Every image response from the image entrypoint carries
-`Cache-Tag: imgt-source-<sha256 of the source URL>`, so one tag covers all
-sizes, qualities and renderer versions of a source. Workers Cache purges only
-reach the entrypoint that calls them, and zone purges do not reach Workers Cache
-at all, so the gateway calls the image entrypoint's `purgeTags` RPC method,
-which bypasses the cache. The gateway strips the tag from client responses.
-R2 goes first: purging the edge first would let a request refill it from R2.
-Workers Cache keys also carry `EDGE_CACHE_VERSION`, bumped with this feature so
-untagged entries from earlier versions are never served again.
+Image responses carry `Cache-Tag: imgt-source-<sha256 of the source URL>`, so
+one tag covers every size and quality. A [Workers Cache purge](https://developers.cloudflare.com/workers/cache/purge/)
+only reaches the entrypoint that calls it, and zone purges do not reach Workers
+Cache, so the purge runs inside the image entrypoint. `EDGE_CACHE_VERSION` in
+the cache key keeps entries from before tagging from being served.
 
-A job that was already running may have read its source before it was deleted.
-The purge marks it: the job answers its waiting callers with `no-store`, so the
-edge does not keep the result, and writes nothing to R2. If its write was
-already under way, the purge waits for it before deleting, so neither R2 nor
-the edge purge completes ahead of a late write. A request that
-read a fresh R2 derivative just before the purge can still put that copy in
-Workers Cache after the edge purge, so callers that race with image traffic
-should repeat the purge after the 60-second transform deadline.
-
-Purges are idempotent and skip the public rate limiter. Cloudflare limits
-Workers Cache purges to its Free-plan purge rate, and a rate-limited purge
-returns a retryable `503` after R2 is already clear. Without `PURGE_TOKEN`
-the route returns `403`. Local `wrangler dev` has no Workers Cache, so there the
-edge step fails with `503` after deleting R2.
+R2 goes first, or a request could refill the edge from R2. The coordinator waits
+for running jobs on the purged keys, up to the 60-second transform deadline, so
+the deletion also covers what they save. A response already on its way to the
+edge can still be cached just after the purge; repeating the purge a minute
+later removes it.
 
 ## Validation and resource limits
 

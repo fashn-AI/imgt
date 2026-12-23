@@ -31,7 +31,7 @@ export async function contentEtag(body: ArrayBuffer): Promise<string> {
 // retry absorbs these without holding a request for long.
 const R2_RETRY_DELAY_MS = 100;
 // The R2 binding deletes at most 1,000 keys per call.
-export const R2_DELETE_BATCH = 1000;
+const R2_DELETE_BATCH = 1000;
 
 export class DerivativeStore {
   constructor(

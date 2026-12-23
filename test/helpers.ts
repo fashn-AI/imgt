@@ -4,12 +4,12 @@ import { handleImageJob, routeImage } from "../src/service";
 import { jobRequest } from "../src/jobs";
 import { handleGateway } from "../src/gateway";
 import type { SourceFetch } from "../src/source";
-import {
-  type EdgePurgeResult,
-  handlePurge,
-  handlePurgeJob,
-  purgeJobRequest,
-} from "../src/purge";
+import { handlePurge } from "../src/purge";
+import { timingSafeEqual } from "node:crypto";
+
+// Workers add this to Web Crypto; Node.js only has it in node:crypto.
+crypto.subtle.timingSafeEqual ??= (a, b) =>
+  timingSafeEqual(a as Uint8Array, b as Uint8Array);
 
 export function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -67,7 +67,7 @@ export class MemoryBucket implements DerivativeBucket {
   }
 }
 
-// A Workers Cache stand-in: stores cacheable 200s by URL with their Cache-Tag
+// A Workers Cache stand-in: stores cacheable 200s by URL, consumes Cache-Tag,
 // and answers repeats with cf-cache-status HIT until a tag purge removes them.
 export class EdgeCache {
   readonly entries = new Map<
@@ -95,16 +95,16 @@ export class EdgeCache {
       .split(",")
       .map((tag) => tag.trim().toLowerCase())
       .filter(Boolean);
+    headers.delete("cache-tag");
     this.entries.set(request.url, { body, headers, tags });
     headers.set("cf-cache-status", "MISS");
     return new Response(body.slice(0), { headers });
   }
-  async purge({ tags }: { tags: string[] }): Promise<EdgePurgeResult> {
+  async purge(tags: string[]): Promise<void> {
     this.purges.push(tags);
     const purged = new Set(tags.map((tag) => tag.toLowerCase()));
     for (const [url, entry] of this.entries)
       if (entry.tags.some((tag) => purged.has(tag))) this.entries.delete(url);
-    return { success: true, errors: [] };
   }
 }
 
@@ -126,7 +126,7 @@ export function createHarness(
     purgeToken?: string;
     // Puts the Workers Cache stand-in in front of the image entrypoint.
     edgeCache?: boolean;
-    edgePurge?: (tags: string[]) => Promise<EdgePurgeResult>;
+    edgePurge?: (tags: string[]) => Promise<void>;
   } = {},
 ) {
   const bucket = new MemoryBucket();
@@ -169,11 +169,6 @@ export function createHarness(
       }),
   };
   const edge = new EdgeCache(imageCache);
-  const purgeJob = (sourceUrls: string[]) =>
-    handlePurgeJob(purgeJobRequest(sourceUrls), {
-      allowedHosts,
-      purge: (keys) => coordinator.purge(keys),
-    });
   const gateway = (request: Request) =>
     handleGateway(request, {
       allowedHosts,
@@ -183,8 +178,8 @@ export function createHarness(
         handlePurge(request, {
           token: options.purgeToken,
           allowedHosts,
-          purgeDerivatives: purgeJob,
-          purgeEdge: options.edgePurge ?? ((tags) => edge.purge({ tags })),
+          purgeDerivatives: (keys) => coordinator.purge(keys),
+          purgeEdge: options.edgePurge ?? ((tags) => edge.purge(tags)),
         }),
     });
   return {
