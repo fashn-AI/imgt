@@ -80,8 +80,7 @@ queue consumer
 Image responses carry `Cache-Tag: imgt-source-<sha256 of the source URL>`, so
 one tag covers every size and quality. A [Workers Cache purge](https://developers.cloudflare.com/workers/cache/purge/)
 only reaches the entrypoint that calls it, and zone purges do not reach Workers
-Cache, so the purge runs inside the image entrypoint. `EDGE_CACHE_VERSION` in
-the cache key keeps entries from before tagging from being served.
+Cache, so the purge runs inside the image entrypoint.
 
 R2 goes first, or a request could refill the edge from R2. A job still running
 may have read its source before the purge, so the coordinator marks it: it

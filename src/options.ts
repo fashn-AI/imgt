@@ -2,7 +2,6 @@ import { ImageError } from "./http";
 import { config } from "../imgt.config";
 import {
   DERIVATIVE_PREFIX,
-  EDGE_CACHE_VERSION,
   MAX_OUTPUT_WIDTH,
   MAX_SOURCE_URL_LENGTH,
   OUTPUT_FORMAT,
@@ -171,7 +170,6 @@ export function canonicalCacheRequest(
     q: String(options.quality),
     e: String(config.transforms.webpEffort),
     v: DERIVATIVE_PREFIX,
-    c: EDGE_CACHE_VERSION,
   }).toString();
   return new Request(url, { method: "GET" });
 }

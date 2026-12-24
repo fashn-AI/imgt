@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DERIVATIVE_PREFIX, EDGE_CACHE_VERSION } from "../src/constants";
+import { DERIVATIVE_PREFIX } from "../src/constants";
 
 import {
   canonicalCacheRequest,
@@ -252,7 +252,6 @@ test("canonicalizes Workers Cache keys to normalized public parameters", () => {
       ["q", "75"],
       ["e", "4"],
       ["v", DERIVATIVE_PREFIX],
-      ["c", EDGE_CACHE_VERSION],
     ],
   );
 });

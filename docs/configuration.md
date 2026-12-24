@@ -154,6 +154,10 @@ limit and retries for you. Deleting thousands of images at once takes longer, at
 about 250 sources per minute; see [purging](architecture.md#purging). Watch the
 `imgt-edge-purges-failed` queue for purges that kept failing.
 
+After upgrading from a version without `/purge`, images already in Workers Cache
+have no purge tag. They stay there until their freshness runs out, so wait that
+long before relying on purges.
+
 Copies already in a browser cannot be purged. Local `wrangler dev` has no
 Workers Cache, so there the queued purge logs an error and retries.
 
