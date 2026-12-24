@@ -124,11 +124,39 @@ for three days. `POST /purge` deletes every cached size and quality of a source
 from R2 right away, and queues its removal from Workers Cache, which usually
 takes a few seconds.
 
-Purging is off until you add a **Secret** named `ADMIN_TOKEN` in **Workers &
-Pages → your Worker → Settings → Variables and Secrets**, or with
-`npx wrangler secret put ADMIN_TOKEN`. Use a long random value, for example
-from `openssl rand -hex 32`. No Cloudflare API token or zone ID is needed: the
-Worker purges its own cache.
+Purging is off until you set the `ADMIN_TOKEN` secret. No Cloudflare API token or
+zone ID is needed: the Worker purges its own cache.
+
+### Set the token
+
+1. Generate a long random value, for example with `openssl rand -hex 32`, and
+   save it in your password manager.
+2. Add it to the Worker without deploying, and paste the value when asked:
+
+   ```bash
+   npx wrangler versions secret put ADMIN_TOKEN
+   ```
+
+3. Run a production build: push to the production branch, or retry its latest
+   build in the Cloudflare dashboard.
+4. Check the token with an empty request, which purges nothing. `400` means it
+   works, `401` that it does not match, and `403` that it is not set:
+
+   ```bash
+   curl -i -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{}'
+   ```
+
+If it is still not set, run `npx wrangler secret put ADMIN_TOKEN` and then retry
+the production build right away. That command and the dashboard deploy at once,
+which can omit native Container image metadata like other
+[dashboard variable deployments](deployment.md#troubleshooting), so uncached
+images may return `503` until the build finishes.
+
+Anyone with the token can purge images. Keep it on your server, never in browser
+code.
+
+### Send a purge
 
 ```bash
 curl -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \

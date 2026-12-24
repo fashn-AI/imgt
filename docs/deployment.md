@@ -68,14 +68,14 @@ Worker name with the connected Worker's name.
 Names are scoped to the Cloudflare account. A new account can use the defaults.
 For a second copy in the same account, change all of these before deploying:
 
-| Setting in `wrangler.jsonc`  | Example for a second deployment                |
-| ---------------------------- | ---------------------------------------------- |
-| `name`                       | `shop-images`                                  |
-| `containers[0].name`         | `shop-images-transformer`                      |
-| `r2_buckets[0].bucket_name`  | `shop-images`                                 |
-| `ratelimits[0].namespace_id` | A numeric string unused by your other limiters |
-| `queue`, in both `queues` entries | `shop-images-edge-purges`                 |
-| `dead_letter_queue`          | `shop-images-edge-purges-failed`               |
+| Setting in `wrangler.jsonc`       | Example for a second deployment                |
+| --------------------------------- | ---------------------------------------------- |
+| `name`                            | `shop-images`                                  |
+| `containers[0].name`              | `shop-images-transformer`                      |
+| `r2_buckets[0].bucket_name`       | `shop-images`                                  |
+| `ratelimits[0].namespace_id`      | A numeric string unused by your other limiters |
+| `queue`, in both `queues` entries | `shop-images-edge-purges`                      |
+| `dead_letter_queue`               | `shop-images-edge-purges-failed`               |
 
 Keep the binding names (`DERIVATIVES`, `IMGT_NATIVE_TRANSFORMER`, `EDGE_PURGES`
 and `IMAGE_RATE_LIMITER`) and Durable Object class names unchanged. Do not rename
@@ -246,17 +246,17 @@ during temporary background refresh failures.
 
 ## Troubleshooting
 
-| Symptom                                      | Check                                                                                                                                                           |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source host is not allowed                   | Add the original image's host to the dashboard `ALLOWED_HOSTS` Text variable and select Deploy; see [source host rules](configuration.md#allowed-source-hosts). |
-| Health succeeds but images fail after deploy | Check Workers Builds and container readiness logs; an existing native container uses the new image on its next start.                                           |
-| Images return 503 after changing dashboard variables | Run a production GitHub build to restore native Container image metadata; dashboard variable deployments can omit it. |
-| Deployment fails with `provisioned_class_missing_from_config` | Declare every existing Durable Object class in `exports`, including the retired class, and retain the native Container attachment. |
-| Smoke test has no `EDGE` hit                 | The source must permit caching. Check its cache headers and the Worker cache configuration.                                                                     |
-| Source returns 403/404/410                   | The source must be publicly accessible. imgt does not forward client credentials.                                                                               |
-| HTTP 429                                     | The IP rate limiter or coordinator admission limit was reached; honor `Retry-After`.                                                                            |
-| HTTP 504                                     | Source download, startup, queueing, or transform exceeded the deadline. Check timing and source size.                                                           |
-| Container name already exists                | Use a distinct name for a new installation; do not delete an existing application's resources.                                                                  |
+| Symptom                                                       | Check                                                                                                                                                           |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source host is not allowed                                    | Add the original image's host to the dashboard `ALLOWED_HOSTS` Text variable and select Deploy; see [source host rules](configuration.md#allowed-source-hosts). |
+| Health succeeds but images fail after deploy                  | Check Workers Builds and container readiness logs; an existing native container uses the new image on its next start.                                           |
+| Images return 503 after changing variables or secrets         | Run a production GitHub build to restore native Container image metadata; deployments that only change variables can omit it.                                   |
+| Deployment fails with `provisioned_class_missing_from_config` | Declare every existing Durable Object class in `exports`, including the retired class, and retain the native Container attachment.                              |
+| Smoke test has no `EDGE` hit                                  | The source must permit caching. Check its cache headers and the Worker cache configuration.                                                                     |
+| Source returns 403/404/410                                    | The source must be publicly accessible. imgt does not forward client credentials.                                                                               |
+| HTTP 429                                                      | The IP rate limiter or coordinator admission limit was reached; honor `Retry-After`.                                                                            |
+| HTTP 504                                                      | Source download, startup, queueing, or transform exceeded the deadline. Check timing and source size.                                                           |
+| Container name already exists                                 | Use a distinct name for a new installation; do not delete an existing application's resources.                                                                  |
 
 The static homepage demonstrates resizing a fixed Unsplash photo, starting at
 1200 pixels and quality 85. Its quality selector affects only the demo; the
