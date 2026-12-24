@@ -6,7 +6,7 @@ settings in your repository.
 | Location                | What belongs here                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Cloudflare dashboard    | Production `ALLOWED_HOSTS` and optional `CONTAINER_LOCATION_HINT` text variables, and the R2 lifecycle cleanup rule. |
-| Worker secrets          | Optional `PURGE_TOKEN`, which enables [purging](#purging-images).                                                    |
+| Worker secrets          | Optional `ADMIN_TOKEN` for protected routes. [Purging](#purging-images) needs it.                                    |
 | `.env`                  | Local source hosts; copy `.env.example` to get started.                                                              |
 | `wrangler.jsonc`        | Worker/container/bucket names, Cloudflare bindings, rate limiter and `keep_vars`.                                    |
 | `imgt.config.ts`        | Encoding defaults, source-file size limit, container sizes, idle times and cache lifetimes.                          |
@@ -124,15 +124,15 @@ for three days. `POST /purge` deletes every cached size and quality of a source
 from R2 right away, and queues its removal from Workers Cache, which usually
 takes a few seconds.
 
-Purging is off until you add a **Secret** named `PURGE_TOKEN` in **Workers &
+Purging is off until you add a **Secret** named `ADMIN_TOKEN` in **Workers &
 Pages → your Worker → Settings → Variables and Secrets**, or with
-`npx wrangler secret put PURGE_TOKEN`. Use a long random value, for example
+`npx wrangler secret put ADMIN_TOKEN`. Use a long random value, for example
 from `openssl rand -hex 32`. No Cloudflare API token or zone ID is needed: the
 Worker purges its own cache.
 
 ```bash
 curl -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \
-  -H "Authorization: Bearer $PURGE_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"urls": ["https://cdn.example.com/photo.jpg"]}'
 ```
@@ -145,7 +145,7 @@ as clients put them in `url=`. A different query string is a different source.
 | `202`    | `{"accepted": 1}`: deleted from R2, and the Workers Cache purge is queued.             |
 | `400`    | Malformed body, or an `invalid` list of URLs `/image` would refuse. Nothing is purged. |
 | `401`    | Missing or wrong bearer token.                                                         |
-| `403`    | `PURGE_TOKEN` is not set.                                                              |
+| `403`    | `ADMIN_TOKEN` is not set.                                                              |
 | `503`    | R2 or the queue failed. Retry after `Retry-After`.                                     |
 
 Purging twice is harmless, so retry the whole request on any `5xx`. After a

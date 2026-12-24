@@ -8,7 +8,7 @@ import { derivativeKey } from "../src/options";
 import { handlePurge, MAX_PURGE_URLS } from "../src/purge";
 import { createHarness, deferred, imageRequest } from "./helpers";
 
-const TOKEN = "test-purge-token";
+const TOKEN = "test-admin-token";
 const SOURCE = "https://images.unsplash.com/photo.jpg";
 const OTHER = "https://images.unsplash.com/other.jpg";
 
@@ -50,7 +50,7 @@ test("purge refuses unconfigured, missing, and wrong credentials", async () => {
   assert.equal(await refused.text(), "purge is not configured");
   assert.equal(refused.headers.get("cache-control"), "no-store");
 
-  const h = createHarness({ purgeToken: TOKEN });
+  const h = createHarness({ adminToken: TOKEN });
   for (const authorization of [
     null,
     "Bearer",
@@ -98,7 +98,7 @@ test("purge skips the public rate limiter and leaves it unspent", async () => {
 });
 
 test("purge deletes all 192 R2 keys of a source in batches and keeps other sources", async () => {
-  const h = createHarness({ purgeToken: TOKEN });
+  const h = createHarness({ adminToken: TOKEN });
   for (const [width, quality] of [
     [16, 50],
     [640, 77],
@@ -138,7 +138,7 @@ test("purge deletes all 192 R2 keys of a source in batches and keeps other sourc
 });
 
 test("purge retries a failed R2 batch once, like other store calls", async () => {
-  const h = createHarness({ purgeToken: TOKEN });
+  const h = createHarness({ adminToken: TOKEN });
   const deleteKeys = h.bucket.delete.bind(h.bucket);
   let failures = 1;
   h.bucket.delete = async (keys) => {
@@ -160,7 +160,7 @@ test("purge retries a failed R2 batch once, like other store calls", async () =>
 });
 
 test("image responses carry the source tag and purge removes every size from the edge", async () => {
-  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
+  const h = createHarness({ adminToken: TOKEN, edgeCache: true });
   const sizes = [
     [64, 50],
     [640, 77],
@@ -190,7 +190,7 @@ test("image responses carry the source tag and purge removes every size from the
 test("after a purge the next request misses, refetches the source and drops a removed image", async () => {
   let status = 200;
   const h = createHarness({
-    purgeToken: TOKEN,
+    adminToken: TOKEN,
     edgeCache: true,
     sourceFetch: async () =>
       status === 200
@@ -235,7 +235,7 @@ test("after a purge the next request misses, refetches the source and drops a re
 });
 
 test("purge refuses invalid URLs and lists them without deleting anything", async () => {
-  const h = createHarness({ purgeToken: TOKEN });
+  const h = createHarness({ adminToken: TOKEN });
   const response = await h.gateway(
     purgeRequest({
       urls: [
@@ -292,7 +292,7 @@ test("purge refuses invalid URLs and lists them without deleting anything", asyn
 });
 
 test("purging is idempotent, including sources that were never cached", async () => {
-  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
+  const h = createHarness({ adminToken: TOKEN, edgeCache: true });
   await h.gateway(imageRequest());
   await h.drain();
   for (let i = 0; i < 2; i++) {
@@ -312,7 +312,7 @@ test("purging is idempotent, including sources that were never cached", async ()
 });
 
 test("the edge purge repeats a minute later for a response that was in transit", async () => {
-  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
+  const h = createHarness({ adminToken: TOKEN, edgeCache: true });
   await h.gateway(imageRequest());
   await h.drain();
   const [entry] = h.edge.entries;
@@ -327,7 +327,7 @@ test("the edge purge repeats a minute later for a response that was in transit",
 });
 
 test("a purge that cannot be queued is retryable", async () => {
-  const h = createHarness({ purgeToken: TOKEN });
+  const h = createHarness({ adminToken: TOKEN });
   h.edgePurges.sendBatch = async () => {
     throw new Error("queue unavailable");
   };
@@ -341,7 +341,7 @@ test("a running transform does not delay a purge, answers with no-store and neve
   const transforming = deferred();
   const release = deferred();
   const h = createHarness({
-    purgeToken: TOKEN,
+    adminToken: TOKEN,
     edgeCache: true,
     transform: async (body, job) => {
       await new Response(body).arrayBuffer();
@@ -377,7 +377,7 @@ test("a running transform does not delay a purge, answers with no-store and neve
 });
 
 test("a purge waits for an in-flight R2 write, deletes it, then purges the edge", async () => {
-  const h = createHarness({ purgeToken: TOKEN, edgeCache: true });
+  const h = createHarness({ adminToken: TOKEN, edgeCache: true });
   const writing = deferred();
   h.bucket.putGate = writing.promise;
   const first = await h.gateway(imageRequest());

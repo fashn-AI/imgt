@@ -37,8 +37,8 @@ interface Env {
   DERIVATIVES: R2Bucket;
   IMAGE_RATE_LIMITER: RateLimit;
   EDGE_PURGES: Queue<string>;
-  // Optional secret that enables POST /purge.
-  PURGE_TOKEN?: string;
+  // Optional secret for protected routes. Without it, POST /purge is off.
+  ADMIN_TOKEN?: string;
 }
 
 function transformerStub(env: Env, role: ContainerRole) {
@@ -276,7 +276,7 @@ export default {
       allowedHosts,
       purge: (request) =>
         handlePurge(request, {
-          token: env.PURGE_TOKEN,
+          token: env.ADMIN_TOKEN,
           allowedHosts,
           purgeDerivatives: (keys) =>
             transformerStub(env, "primary").purge(keys),

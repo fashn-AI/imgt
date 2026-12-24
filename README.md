@@ -96,7 +96,7 @@ sources are not enlarged. Supported inputs: JPEG, PNG, WebP, and AVIF, up to
 preserved as animations.
 
 When you delete an original, imgt keeps serving its resized copies until their
-freshness runs out. Set the `PURGE_TOKEN` secret and call `POST /purge` to remove
+freshness runs out. Set the `ADMIN_TOKEN` secret and call `POST /purge` to remove
 every size at once; see [purging images](docs/configuration.md#purging-images).
 
 `ALLOWED_HOSTS` contains the original image's host. Include your frontend domain

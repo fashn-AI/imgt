@@ -123,7 +123,7 @@ export function createHarness(
     transform?: Transform;
     prepare?: (signal: AbortSignal) => Promise<void>;
     timeoutMs?: number;
-    purgeToken?: string;
+    adminToken?: string;
     // Puts the Workers Cache stand-in in front of the image entrypoint.
     edgeCache?: boolean;
   } = {},
@@ -186,7 +186,7 @@ export function createHarness(
       rateLimiter: { limit: async () => ({ success: true }) },
       purge: (request) =>
         handlePurge(request, {
-          token: options.purgeToken,
+          token: options.adminToken,
           allowedHosts,
           purgeDerivatives: (keys) => coordinator.purge(keys),
           edgePurges,
