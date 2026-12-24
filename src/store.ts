@@ -9,7 +9,8 @@ export interface DerivativeBucket {
     key: string,
   ): Promise<Pick<R2ObjectBody, "body" | "customMetadata"> | null>;
   put(key: string, body: ArrayBuffer, options: R2PutOptions): Promise<unknown>;
-  delete(key: string): Promise<void>;
+  // R2 accepts one key or a list of up to 1,000 keys.
+  delete(keys: string | string[]): Promise<void>;
 }
 
 export interface StoredDerivative {
@@ -29,6 +30,8 @@ export async function contentEtag(body: ArrayBuffer): Promise<string> {
 // error (10001) or too many concurrent reads of one object (10058). One short
 // retry absorbs these without holding a request for long.
 const R2_RETRY_DELAY_MS = 100;
+// The R2 binding deletes at most 1,000 keys per call.
+const R2_DELETE_BATCH = 1000;
 
 export class DerivativeStore {
   constructor(
@@ -125,5 +128,15 @@ export class DerivativeStore {
 
   delete(key: string): Promise<void> {
     return this.#retryOnce("delete", key, () => this.bucket.delete(key));
+  }
+
+  // Missing keys are not an error, so repeating a deletion is safe.
+  async deleteMany(keys: readonly string[]): Promise<void> {
+    for (let i = 0; i < keys.length; i += R2_DELETE_BATCH) {
+      const batch = keys.slice(i, i + R2_DELETE_BATCH);
+      await this.#retryOnce("delete", batch[0], () =>
+        this.bucket.delete(batch),
+      );
+    }
   }
 }

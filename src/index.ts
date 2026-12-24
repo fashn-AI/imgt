@@ -2,10 +2,15 @@ import { RENDERER_VERSION } from "../container/renderer";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { parseAllowedHosts, parseLocationHint } from "./settings";
 import { config } from "../imgt.config";
-import { MAX_SOURCE_BYTES, TRANSFORM_TIMEOUT_MS } from "./constants";
+import {
+  EDGE_PURGE_INTERVAL_MS,
+  MAX_SOURCE_BYTES,
+  TRANSFORM_TIMEOUT_MS,
+} from "./constants";
 import { TransformCoordinator } from "./coordinator";
 import { handleGateway } from "./gateway";
 import { failureResponse } from "./http";
+import { handlePurge } from "./purge";
 import { containerName, fetchResizeJob, type ResizeJob } from "./jobs";
 import { routeImage, handleImageJob } from "./service";
 import { DerivativeStore } from "./store";
@@ -31,6 +36,9 @@ interface Env {
   CF_VERSION_METADATA: { id: string; tag: string; timestamp: string };
   DERIVATIVES: R2Bucket;
   IMAGE_RATE_LIMITER: RateLimit;
+  EDGE_PURGES: Queue<string>;
+  // Optional secret for protected routes. Without it, POST /purge is off.
+  ADMIN_TOKEN?: string;
 }
 
 function transformerStub(env: Env, role: ContainerRole) {
@@ -191,6 +199,12 @@ export class ImgtNativeImageTransformer extends DurableObject<Env> {
     );
   }
 
+  // Goes through the coordinator, which stops running jobs from saving.
+  async purge(keys: string[]): Promise<void> {
+    if (!this.#coordinator) throw new Error("unknown container");
+    await this.#coordinator.purge(keys);
+  }
+
   // Requests from the primary object only: the Worker never routes here.
   private async overflowRequest(request: Request): Promise<Response> {
     const transport = this.#transport!;
@@ -237,16 +251,37 @@ export class ImgtImageCache extends WorkerEntrypoint<Env> {
       resize: (job) => requestResize(job, this.env),
     });
   }
+
+  // A Workers Cache purge only reaches the entrypoint that calls it.
+  async purge(tags: string[]): Promise<void> {
+    const result = await this.ctx.cache?.purge({ tags });
+    if (!result?.success)
+      throw new Error(
+        `Workers Cache purge failed: ${JSON.stringify(result?.errors)}`,
+      );
+  }
+}
+
+function imageCacheEntrypoint(ctx: ExecutionContext): Fetcher<ImgtImageCache> {
+  return (ctx.exports as unknown as { ImgtImageCache: Fetcher<ImgtImageCache> })
+    .ImgtImageCache;
 }
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
-    const imageCache = (ctx.exports as unknown as { ImgtImageCache: Fetcher })
-      .ImgtImageCache;
+    const allowedHosts = parseAllowedHosts(env.ALLOWED_HOSTS);
     const response = await handleGateway(request, {
-      imageCache,
+      imageCache: imageCacheEntrypoint(ctx),
       rateLimiter: env.IMAGE_RATE_LIMITER,
-      allowedHosts: parseAllowedHosts(env.ALLOWED_HOSTS),
+      allowedHosts,
+      purge: (request) =>
+        handlePurge(request, {
+          token: env.ADMIN_TOKEN,
+          allowedHosts,
+          purgeDerivatives: (keys) =>
+            transformerStub(env, "primary").purge(keys),
+          edgePurges: env.EDGE_PURGES,
+        }),
     });
     // Attach outside the image cache, so every response identifies live code.
     const measured = new Response(response.body, response);
@@ -254,4 +289,14 @@ export default {
     measured.headers.set("x-imgt-container-backend", "native");
     return measured;
   },
-} satisfies ExportedHandler<Env>;
+
+  // Batches run one at a time, so waiting here keeps purges under the limit.
+  // A failed purge throws, and the queue retries its batch.
+  async queue(batch, _env, ctx): Promise<void> {
+    try {
+      await imageCacheEntrypoint(ctx).purge(batch.messages.map((m) => m.body));
+    } finally {
+      await scheduler.wait(EDGE_PURGE_INTERVAL_MS);
+    }
+  },
+} satisfies ExportedHandler<Env, string>;

@@ -21,6 +21,7 @@ The gateway is uncached so equivalent public URLs share one canonical image
 cache key. It applies client ETag conditions after the shared fetch; a `304`
 never replaces the full image in Workers Cache. Static assets bypass the Worker.
 `/health` reports availability and configured hosts without starting compute.
+`POST /purge` removes a source's images; see [purging](#purging).
 
 ## Cache policy
 
@@ -62,6 +63,38 @@ of their short lifetime. R2 lifecycle cleanup is independent of these deadlines.
 Requests for one derivative share a single-flight job. Its entry remains until
 R2 persistence or invalidation settles, preventing duplicate work during cleanup.
 The coordinator rechecks R2 within that job to cover races with earlier writes.
+
+## Purging
+
+`POST /purge` removes a source's images before their freshness runs out:
+
+```text
+POST /purge
+  → gateway: check the bearer token and source URLs, compute every R2 key
+  → primary Durable Object (RPC): mark running jobs, delete from R2
+  → queue: one message per source now, and one a minute later
+queue consumer
+  → image entrypoint (RPC): ctx.cache.purge({ tags }) for up to 100 sources
+```
+
+Image responses carry `Cache-Tag: imgt-source-<sha256 of the source URL>`, so
+one tag covers every size and quality. A [Workers Cache purge](https://developers.cloudflare.com/workers/cache/purge/)
+only reaches the entrypoint that calls it, and zone purges do not reach Workers
+Cache, so the purge runs inside the image entrypoint.
+
+R2 goes first, or a request could refill the edge from R2. A job still running
+may have read its source before the purge, so the coordinator marks it: it
+answers its callers with `no-store` and never writes R2. The purge does not wait
+for the transform, only for an R2 write already under way. A response already on
+its way to the edge can still be cached just after the purge, so the queue
+repeats each edge purge a minute later.
+
+Cloudflare allows an account [five Workers Cache purges per minute](https://developers.cloudflare.com/workers/cache/purge/#rate-limits),
+on any plan. The queue combines sources from separate requests, and its consumer
+runs one batch at a time and waits 12 seconds after each, which keeps it under
+the limit at about 250 sources per minute. A rejected batch is retried every
+minute, 30 times, and then moves to the `imgt-edge-purges-failed` queue, which
+keeps it for four days.
 
 ## Validation and resource limits
 
@@ -183,6 +216,7 @@ existing installation's old namespace.
 - `src/coordinator.ts`, `jobs.ts`: typed resize jobs, admission, deduplication.
 - `src/source.ts`, `options.ts`, `settings.ts`: source and configuration validation.
 - `src/cache.ts`, `store.ts`, `http.ts`: cache policy, storage, response helpers.
+- `src/purge.ts`: authenticated purges of R2 and Workers Cache by source.
 - `src/native-container.ts`, `native-idle.ts`: startup and compute lifecycle.
 - `container/`: Rust HTTP uploads, bounded native jobs and libvips; the former Sharp
   service is retained as a comparison reference.

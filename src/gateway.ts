@@ -13,6 +13,8 @@ interface GatewayDependencies {
   rateLimiter: {
     limit(options: { key: string }): Promise<{ success: boolean }>;
   };
+  // Authenticated, so it runs before the public rate limiter.
+  purge?: (request: Request) => Promise<Response>;
 }
 
 export async function handleGateway(
@@ -25,6 +27,8 @@ export async function handleGateway(
       { ok: true, configured: deps.allowedHosts.length > 0 },
       { headers: { "cache-control": "no-store" } },
     );
+  if (request.method === "POST" && url.pathname === "/purge" && deps.purge)
+    return deps.purge(request);
   if (request.method !== "GET" || url.pathname !== "/image")
     return errorResponse("not found", 404);
   try {

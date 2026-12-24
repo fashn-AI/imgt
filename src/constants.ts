@@ -2,6 +2,8 @@
 import { RENDERER_VERSION } from "../container/renderer";
 import { config } from "../imgt.config";
 export const DERIVATIVE_PREFIX = `derivatives/${RENDERER_VERSION}`;
+// Cloudflare allows five Workers Cache purges per minute in the whole account.
+export const EDGE_PURGE_INTERVAL_MS = 12_000;
 // One coordinator handles every cache miss, so these cover all traffic.
 export const MAX_DISTINCT_JOBS = 512;
 // Active jobs mostly wait on R2 and origins. The tier dispatcher separately

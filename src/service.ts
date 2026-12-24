@@ -7,7 +7,7 @@ import {
   logError,
 } from "./http";
 import { parseResizeJob, type ResizeJob } from "./jobs";
-import { derivativeKey, parseImageOptions } from "./options";
+import { derivativeKey, parseImageOptions, sourceCacheTag } from "./options";
 import { DerivativeStore } from "./store";
 
 interface ImageRouterDependencies {
@@ -61,7 +61,11 @@ export async function routeImage(
     const options = parseImageOptions(url, deps.allowedHosts);
     const outputKey = await derivativeKey(DERIVATIVE_PREFIX, options);
     const job = { outputKey, ...options };
-    return await deps.resize(job);
+    const resized = await deps.resize(job);
+    const response = new Response(resized.body, resized);
+    // One tag purges every size of this source from Workers Cache.
+    response.headers.set("cache-tag", await sourceCacheTag(options.sourceUrl));
+    return response;
   } catch (cause) {
     return failureResponse(cause);
   }

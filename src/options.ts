@@ -129,6 +129,21 @@ export function withPrefix(prefix: string, key: string): string {
   return normalized ? `${normalized}/${key}` : key;
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Every size and quality of one source shares this Workers Cache tag.
+export async function sourceCacheTag(sourceUrl: string): Promise<string> {
+  return `imgt-source-${await sha256Hex(sourceUrl)}`;
+}
+
 export async function derivativeKey(
   prefix: string,
   options: ImageOptions,
@@ -140,14 +155,7 @@ export async function derivativeKey(
     OUTPUT_FORMAT,
     config.transforms.webpEffort,
   ].join("\0");
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(identity),
-  );
-  const hex = [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  return withPrefix(prefix, `${hex}.${OUTPUT_FORMAT}`);
+  return withPrefix(prefix, `${await sha256Hex(identity)}.${OUTPUT_FORMAT}`);
 }
 
 export function canonicalCacheRequest(

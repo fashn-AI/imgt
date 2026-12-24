@@ -6,6 +6,7 @@ settings in your repository.
 | Location                | What belongs here                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Cloudflare dashboard    | Production `ALLOWED_HOSTS` and optional `CONTAINER_LOCATION_HINT` text variables, and the R2 lifecycle cleanup rule. |
+| Worker secrets          | Optional `ADMIN_TOKEN` for protected routes. [Purging](#purging-images) needs it.                                    |
 | `.env`                  | Local source hosts; copy `.env.example` to get started.                                                              |
 | `wrangler.jsonc`        | Worker/container/bucket names, Cloudflare bindings, rate limiter and `keep_vars`.                                    |
 | `imgt.config.ts`        | Encoding defaults, source-file size limit, container sizes, idle times and cache lifetimes.                          |
@@ -114,6 +115,79 @@ encoding defaults change. WebP effort is part of the R2 and Workers Cache keys,
 so changing it re-encodes every cached image once. Changing a container's
 `vcpu` starts a fresh container for that role at the new size; cached images
 stay valid. See [capacity and rollout](deployment.md#capacity).
+
+## Purging images
+
+imgt keeps serving a derivative until its freshness runs out, even after the
+original is deleted: an origin sending `max-age=259200` keeps its resized copies
+for three days. `POST /purge` deletes every cached size and quality of a source
+from R2 right away, and queues its removal from Workers Cache, which usually
+takes a few seconds.
+
+Purging is off until you set the `ADMIN_TOKEN` secret. No Cloudflare API token or
+zone ID is needed: the Worker purges its own cache.
+
+### Set the token
+
+1. Generate a long random value, for example with `openssl rand -hex 32`, and
+   save it in your password manager.
+2. Add it to the Worker without deploying, and paste the value when asked:
+
+   ```bash
+   npx wrangler versions secret put ADMIN_TOKEN
+   ```
+
+3. Run a production build: push to the production branch, or retry its latest
+   build in the Cloudflare dashboard.
+4. Check the token with an empty request, which purges nothing. `400` means it
+   works, `401` that it does not match, and `403` that it is not set:
+
+   ```bash
+   curl -i -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -d '{}'
+   ```
+
+If it is still not set, run `npx wrangler secret put ADMIN_TOKEN` and then retry
+the production build right away. That command and the dashboard deploy at once,
+which can omit native Container image metadata like other
+[dashboard variable deployments](deployment.md#troubleshooting), so uncached
+images may return `503` until the build finishes.
+
+Anyone with the token can purge images. Keep it on your server, never in browser
+code.
+
+### Send a purge
+
+```bash
+curl -X POST https://imgt.YOUR-SUBDOMAIN.workers.dev/purge \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"urls": ["https://cdn.example.com/photo.jpg"]}'
+```
+
+Delete the original first, then purge up to 100 source URLs per request, written
+as clients put them in `url=`. A different query string is a different source.
+
+| Response | Meaning                                                                                |
+| -------- | -------------------------------------------------------------------------------------- |
+| `202`    | `{"accepted": 1}`: deleted from R2, and the Workers Cache purge is queued.             |
+| `400`    | Malformed body, or an `invalid` list of URLs `/image` would refuse. Nothing is purged. |
+| `401`    | Missing or wrong bearer token.                                                         |
+| `403`    | `ADMIN_TOKEN` is not set.                                                              |
+| `503`    | R2 or the queue failed. Retry after `Retry-After`.                                     |
+
+Purging twice is harmless, so retry the whole request on any `5xx`. After a
+`202` there is nothing left to retry: the queue stays within Cloudflare's purge
+limit and retries for you. Deleting thousands of images at once takes longer, at
+about 250 sources per minute; see [purging](architecture.md#purging). Watch the
+`imgt-edge-purges-failed` queue for purges that kept failing.
+
+After upgrading from a version without `/purge`, images already in Workers Cache
+have no purge tag. They stay there until their freshness runs out, so wait that
+long before relying on purges.
+
+Copies already in a browser cannot be purged. Local `wrangler dev` has no
+Workers Cache, so there the queued purge logs an error and retries.
 
 ## Container sizes
 
